@@ -64,11 +64,10 @@ menu_env() {
 	say "VICE_SUITE_OVERLAY=$OVERLAY"
 }
 
-# Where the game is: given now, given before, or in the usual place.
+# Where the game is: given now, or given before.
 find_game() {
 	local g=${1:-}
 	[ -n "$g" ] || { [ -f "$CONFIG/vice-suite-kyty/game" ] && g=$(head -n1 "$CONFIG/vice-suite-kyty/game"); }
-	[ -n "$g" ] || { [ -e "$HOME/Games/PS5/$TITLE" ] && g=$HOME/Games/PS5/$TITLE; }
 	[ -n "$g" ] || die "where is the game? vice-suite-kyty start /path/to/$TITLE   (its folder or .zar; remembered afterwards)"
 	[ -e "$g" ] || die "no game at $g"
 	g=$(readlink -f "$g")

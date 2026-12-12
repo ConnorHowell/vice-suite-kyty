@@ -286,11 +286,14 @@ static void *loader_thread(void *arg)
 
 	/* 1: the game's image, with its pad import resolved by the emulator */
 	uint64_t orig = 0;
-	for (;;) {
+	for (int waited = 0;; waited++) {
 		if (mapped(slot) && mapped(EBOOT_BASE + GAME_STATE_FLAGS) && mapped(EBOOT_BASE + LOCAL_PLAYER_PED)) {
 			orig = *(volatile uint64_t *)(uintptr_t)slot;
 			if (orig && in_emulator(orig)) break;
 		}
+		/* the emulator also runs as a helper (progress screen, archive reader): those never get a game image */
+		if (waited == 180) say("no game image at 0x%llx after three minutes (pid %d): still waiting",
+			(unsigned long long)EBOOT_BASE, (int)getpid());
 		sleep(1);
 	}
 	/* the emulator fills the image in while it loads: give the table a moment before judging it */
