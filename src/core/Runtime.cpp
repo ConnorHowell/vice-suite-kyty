@@ -12,6 +12,9 @@
 extern "C" {
 HostApi g_hostApi = { 0x4D454E55484F5354ull, nullptr, nullptr, 0, 0, 0, 0, 0, 0, 0 };
 PatchMailbox g_patchMailbox = { kPatchMailboxMagic, 0u, 0u, 0u, 0u, 0u, {} };
+#ifdef VS_KYTY
+KytyHost g_kytyHost = { 0x4B59545948535431ull, 0, 0, 0, 0, 0, 0, 0, 0, 0, { 0 }, { 0 } };
+#endif
 uint64_t __stack_chk_guard = 0x595e9fbd94fda766ull;
 void __stack_chk_fail(void) { for (;;) {} }
 }
@@ -88,6 +91,114 @@ namespace {
     int64_t (*p_recv)(int, void*, size_t, int) = nullptr;
     int (*p_sockClose)(int) = nullptr;
     void (*p_waitPump)() = nullptr;
+
+#ifdef VS_KYTY
+    // ---- KytyPS5-Native port -------------------------------------------------------------------------------------
+    typedef void* (*HostMmap_t)(void*, size_t, int, int, int, long);
+    typedef int   (*HostClock_t)(int, SceKernelTimespec*);
+    typedef int   (*HostOpen_t)(const char*, int, ...);
+    typedef long  (*HostRW_t)(int, void*, size_t);
+    typedef int   (*HostClose_t)(int);
+    typedef int   (*HostMkdir_t)(const char*, unsigned int);
+    typedef int   (*HostPipe2_t)(int*, int);
+
+    // Anonymous read-write memory from the host (the PS5 path passes FreeBSD flag values, which mean other things here).
+    void* KytyMmap(void*, size_t len, int, int, int, int64_t) {
+        if (!g_kytyHost.mmap) return (void*)-1;
+        return ((HostMmap_t)g_kytyHost.mmap)(nullptr, len, 3 /*READ|WRITE*/, 0x22 /*PRIVATE|ANONYMOUS*/, -1, 0);
+    }
+
+    // Every clock the menu asks for is a steady one for timing: the host's CLOCK_MONOTONIC.
+    int KytyClockGettime(int, SceKernelTimespec* tp) {
+        if (!g_kytyHost.clock_gettime || !tp) return -1;
+        return ((HostClock_t)g_kytyHost.clock_gettime)(1, tp);
+    }
+
+    // /data/ViceSuite[/...] -> <dataDir>[/...]; nothing else is opened on the host.
+    bool KytyHostPath(const char* path, char* out, size_t outSize) {
+        static const char kPrefix[] = "/data/ViceSuite";
+        const size_t n = sizeof(kPrefix) - 1;
+        if (!path || !g_kytyHost.dataDir[0]) return false;
+        for (size_t i = 0; i < n; i++) if (path[i] != kPrefix[i]) return false;
+        if (path[n] != 0 && path[n] != '/') return false;
+        size_t a = strlen(g_kytyHost.dataDir), b = strlen(path + n);
+        if (a + b + 1 > outSize) return false;
+        memcpy(out, g_kytyHost.dataDir, a);
+        memcpy(out + a, path + n, b + 1);
+        return true;
+    }
+
+    int KytyOpen(const char* path, int flags, int mode) {
+        char host[512];
+        if (!g_kytyHost.open || !KytyHostPath(path, host, sizeof(host))) return -1;
+        int lf = flags & 3;
+        if (flags & SCE_KERNEL_O_APPEND) lf |= 0x400;
+        if (flags & SCE_KERNEL_O_CREAT)  lf |= 0x40;
+        if (flags & SCE_KERNEL_O_TRUNC)  lf |= 0x200;
+        lf |= 0x80000; // O_CLOEXEC
+        return ((HostOpen_t)g_kytyHost.open)(host, lf, mode);
+    }
+
+    int s_probePipe[2] = { -1, -1 };
+    volatile uint32_t s_probeLock = 0;
+    char s_probeDrain[4096];
+
+    // How many bytes from addr on can be read (at most maxLen, at most one pipe's worth): the kernel copies them into
+    // a pipe and stops at the first page it cannot read. 0 when not even the first byte can.
+    size_t KytyReadableSpan(uint64_t addr, size_t maxLen) {
+        if (!g_kytyHost.pipe2 || !g_kytyHost.write || !g_kytyHost.read) return 0;
+        while (__atomic_exchange_n(&s_probeLock, 1u, __ATOMIC_ACQUIRE)) { __builtin_ia32_pause(); }
+        size_t got = 0;
+        if (s_probePipe[0] < 0 &&
+            ((HostPipe2_t)g_kytyHost.pipe2)(s_probePipe, 0x80800 /*O_NONBLOCK|O_CLOEXEC*/) != 0) {
+            s_probePipe[0] = s_probePipe[1] = -1;
+        }
+        if (s_probePipe[0] >= 0) {
+            long n = ((HostRW_t)g_kytyHost.write)(s_probePipe[1], (void*)addr, maxLen);
+            got = n > 0 ? (size_t)n : 0;
+            size_t left = got;
+            while (left) {
+                long r = ((HostRW_t)g_kytyHost.read)(s_probePipe[0], s_probeDrain, left < sizeof(s_probeDrain) ? left : sizeof(s_probeDrain));
+                if (r <= 0) break;
+                left -= (size_t)r;
+            }
+        }
+        __atomic_store_n(&s_probeLock, 0u, __ATOMIC_RELEASE);
+        return got;
+    }
+
+    // The emulator's sceKernelVirtualQuery knows the memory the game asked it for, not the game image itself.
+    // The image is answered here (it is all readable and writable under the emulator, code included); what the
+    // emulator does not know is probed with the host kernel.
+    int KytyVirtualQuery(const void* addr, int flags, SceKernelVirtualQueryInfo* info, size_t infoSize) {
+        if (!info || infoSize != sizeof(SceKernelVirtualQueryInfo)) return -1;
+        uint64_t a = (uint64_t)addr;
+        if (s_ebootBase && a >= s_ebootBase && a < s_ebootEnd) {
+            memset(info, 0, sizeof(*info));
+            info->start = (void*)s_ebootBase;
+            info->end = (void*)s_ebootEnd;
+            info->protection = SCE_KERNEL_PROT_CPU_RW | SCE_KERNEL_PROT_CPU_EXEC;
+            info->isCommitted = 1;
+            strcpy(info->name, "eboot.bin");
+            return 0;
+        }
+        int r = p_sceKernelVirtualQuery ? p_sceKernelVirtualQuery(addr, flags, info, infoSize) : -1;
+        if (r >= 0) {
+            if (info->protection) info->isCommitted = 1;
+            return r;
+        }
+        if (flags != 0 || a < 0x100000ull) return r;
+        uint64_t page = a & ~0xFFFull;
+        size_t span = KytyReadableSpan(page, 0x10000);
+        if (span <= (size_t)(a - page)) return r;
+        memset(info, 0, sizeof(*info));
+        info->start = (void*)page;
+        info->end = (void*)(page + span);
+        info->protection = SCE_KERNEL_PROT_CPU_RW;
+        info->isCommitted = 1;
+        return 0;
+    }
+#endif
 
     struct SockAddrIn {
         uint8_t sin_len;
@@ -222,6 +333,12 @@ bool Runtime::Init() {
     if (g_hostApi.sysClockGettime) {
         p_sceKernelClockGettime = (decltype(p_sceKernelClockGettime))g_hostApi.sysClockGettime;
     }
+
+#ifdef VS_KYTY
+    // KytyPS5-Native: host memory and a host clock in place of the libkernel stubs
+    if (g_kytyHost.mmap)          p_mmap = KytyMmap;
+    if (g_kytyHost.clock_gettime) p_sceKernelClockGettime = KytyClockGettime;
+#endif
 
     // 3. Optional dynamic dlsym resolution for non-sandboxed / extra module exports
     if (g_hostApi.sceKernelDlsym) {
@@ -389,6 +506,20 @@ int Runtime::PatchMailboxOp(uint32_t op, uint64_t addr, const void* want, const 
     return PatchMailboxBatch(&e, 1u);
 }
 
+#ifdef VS_KYTY
+void* Runtime::KytyMapShared(size_t len) {
+    if (!len || !g_kytyHost.shmPath[0] || !g_kytyHost.open || !g_kytyHost.ftruncate || !g_kytyHost.mmap) return nullptr;
+    int fd = ((HostOpen_t)g_kytyHost.open)(g_kytyHost.shmPath, 0x80042 /*O_RDWR|O_CREAT|O_CLOEXEC*/, 0600);
+    if (fd < 0) return nullptr;
+    void* p = (void*)-1;
+    if (((int (*)(int, long))g_kytyHost.ftruncate)(fd, (long)len) == 0) {
+        p = ((HostMmap_t)g_kytyHost.mmap)(nullptr, len, 3 /*READ|WRITE*/, 1 /*MAP_SHARED*/, fd, 0);
+    }
+    ((HostClose_t)g_kytyHost.close)(fd);
+    return (p == (void*)-1) ? nullptr : p;
+}
+#endif
+
 void* Runtime::AllocAnon(size_t len) {
     if (!len) return nullptr;
     size_t aligned = (len + 0x3FFFull) & ~0x3FFFull;
@@ -423,31 +554,57 @@ extern "C" {
 
 int sceKernelVirtualQuery(const void* addr, int flags, SceKernelVirtualQueryInfo* info, size_t infoSize) {
     LAZY_GOT(sceKernelVirtualQuery, Offsets::GOT_sceKernelVirtualQuery);
+#ifdef VS_KYTY
+    return KytyVirtualQuery(addr, flags, info, infoSize);
+#else
     return p_sceKernelVirtualQuery ? p_sceKernelVirtualQuery(addr, flags, info, infoSize) : -1;
+#endif
 }
 int sceKernelMprotect(const void* addr, size_t len, int prot) {
     LAZY_GOT(sceKernelMprotect, Offsets::GOT_sceKernelMprotect);
     return p_sceKernelMprotect ? p_sceKernelMprotect(addr, len, prot) : -1;
 }
 int sceKernelOpen(const char* path, int flags, int mode) {
+#ifdef VS_KYTY
+    return KytyOpen(path, flags, mode);   // the menu's own files only, in a host folder
+#else
     LAZY_GOT(sceKernelOpen, Offsets::GOT_sceKernelOpen);
     return p_sceKernelOpen ? p_sceKernelOpen(path, flags, mode) : -1;
+#endif
 }
 int64_t sceKernelRead(int fd, void* buf, size_t nbytes) {
+#ifdef VS_KYTY
+    return (fd >= 0 && g_kytyHost.read) ? ((HostRW_t)g_kytyHost.read)(fd, buf, nbytes) : -1;
+#else
     LAZY_GOT(sceKernelRead, Offsets::GOT_sceKernelRead);
     return p_sceKernelRead ? p_sceKernelRead(fd, buf, nbytes) : -1;
+#endif
 }
 int64_t sceKernelWrite(int fd, const void* buf, size_t nbytes) {
+#ifdef VS_KYTY
+    return (fd >= 0 && g_kytyHost.write) ? ((HostRW_t)g_kytyHost.write)(fd, (void*)buf, nbytes) : -1;
+#else
     LAZY_GOT(sceKernelWrite, Offsets::GOT_sceKernelWrite);
     return p_sceKernelWrite ? p_sceKernelWrite(fd, buf, nbytes) : -1;
+#endif
 }
 int sceKernelClose(int fd) {
+#ifdef VS_KYTY
+    return (fd >= 0 && g_kytyHost.close) ? ((HostClose_t)g_kytyHost.close)(fd) : -1;
+#else
     LAZY_GOT(sceKernelClose, Offsets::GOT_sceKernelClose);
     return p_sceKernelClose ? p_sceKernelClose(fd) : -1;
+#endif
 }
 int sceKernelMkdir(const char* path, int mode) {
+#ifdef VS_KYTY
+    char host[512];
+    if (!g_kytyHost.mkdir || !KytyHostPath(path, host, sizeof(host))) return -1;
+    return ((HostMkdir_t)g_kytyHost.mkdir)(host, (unsigned int)mode);
+#else
     LAZY_GOT(sceKernelMkdir, Offsets::GOT_sceKernelMkdir);
     return p_sceKernelMkdir ? p_sceKernelMkdir(path, mode) : -1;
+#endif
 }
 int sceKernelSleep(unsigned int seconds) {
     if (p_sceKernelSleep) return p_sceKernelSleep(seconds);

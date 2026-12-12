@@ -21,6 +21,10 @@ namespace {
 	{
 		Range r = { 0, 0 };
 		uint64_t hint = g_hostApi.ebootBase;
+#ifdef VS_KYTY
+		// KytyPS5-Native maps eboot.bin as one block at a fixed address; its memory query does not list it.
+		if (hint) { r.start = hint; r.end = hint + Offsets::ImageSize; return r; }
+#endif
 		if (hint) {
 			void* addr = (void*)hint;
 			SceKernelVirtualQueryInfo info;
@@ -126,7 +130,11 @@ namespace {
 				}
 			}
 			Overlay::Poll();
+#ifdef VS_KYTY
+			sceKernelUsleep(2000u); // the overlay is a window of its own: no vblank to race
+#else
 			sceKernelUsleep(nearVb ? 150u : 500u);
+#endif
 		}
 		return nullptr;
 	}

@@ -5,3 +5,8 @@ __pycache__/
 *.o
 *.elf
 .DS_Store
+
+# KytyPS5-Native port (kyty/install.sh)
+kyty/libvs-kyty.so
+kyty/vs-overlay
+build-kyty.log

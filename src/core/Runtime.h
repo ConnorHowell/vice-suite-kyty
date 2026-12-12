@@ -38,6 +38,18 @@ struct PatchMailbox {
 };
 static_assert(sizeof(PatchMailbox) == 984, "PatchMailbox size");
 
+#ifdef VS_KYTY
+// KytyPS5-Native port: filled in by the injector (kyty/vs-inject.py). Under the emulator the game's threads are host
+// threads, so host libc can be called directly; these stand in for the libkernel syscall stubs the PS5 loader finds.
+struct KytyHost {
+    uint64_t magic;            // 0x4B59545948535431 ("KYTYHST1")
+    uint64_t mmap, clock_gettime, open, read, write, close, mkdir, pipe2, ftruncate;
+    char dataDir[256];         // host folder that stands in for /data/ViceSuite
+    char shmPath[128];         // shared memory file the overlay is drawn into (kyty/vs-overlay shows it)
+};
+extern "C" KytyHost g_kytyHost;
+#endif
+
 extern "C" HostApi g_hostApi;
 extern "C" PatchMailbox g_patchMailbox;
 
@@ -48,6 +60,9 @@ namespace Runtime {
     uint64_t EbootBase();
     uint64_t EbootEnd();
     void* AllocAnon(size_t len);
+#ifdef VS_KYTY
+    void* KytyMapShared(size_t len);   // g_kytyHost.shmPath, created if missing, read-write; nullptr on failure
+#endif
     bool PatchRemoteMem(uint64_t addr, const void* data, size_t len);
     void SetWaitPump(void (*pumpFn)());
     int PatchMailboxBatch(const PatchEntry* entries, uint32_t count);

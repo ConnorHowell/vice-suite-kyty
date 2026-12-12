@@ -16,6 +16,12 @@ CXXFLAGS := --target=x86_64-unknown-freebsd13 -msse4.1 -std=c++17 -fPIC -O2 -Wal
             -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics \
             -fno-builtin -nostdinc++ -Iinclude -Isrc -Ibuild -isystem $(LLVM_INC)
 
+# KYTY=1: build the menu for KytyPS5-Native (see KYTY.md; kyty/install.sh does the whole job)
+ifeq ($(KYTY),1)
+CXXFLAGS += -DVS_KYTY
+FULL_VER := $(FULL_VER)-kyty
+endif
+
 LDFLAGS  := -shared -Bsymbolic -z max-page-size=0x4000 -z separate-loadable-segments \
             -e pad_bootstrap --export-dynamic
 
