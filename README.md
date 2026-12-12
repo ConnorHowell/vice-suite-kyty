@@ -3,6 +3,10 @@
 **A sleek 4K story-mode mod menu for *Grand Theft Auto VI* on PlayStation 5.**  
 *by [voidgrain](https://github.com/voidgrain)*
 
+> **This fork: Vice Suite for KytyPS5-Native (Linux).** The same menu in the game played on the KytyPS5-Native
+> emulator, in a sandbox save by default, installed without root. Start at **[KYTY.md](KYTY.md)**.
+> Everything below is upstream's README for the PS5 version.
+
 ![PS5 Firmware](https://img.shields.io/badge/PS5-Firmware--Agnostic%20%28tested%2013.40%29-003087?style=flat-square)
 ![Title ID](https://img.shields.io/badge/GTA%20VI-PPSA38500%2001.002.001-e94560?style=flat-square)
 ![Story Mode Only](https://img.shields.io/badge/Mode-Offline%20Story%20Only-10b981?style=flat-square)
