@@ -16,7 +16,7 @@ Offline story mode only, as upstream says.
 
 **State:** first working version. Tested on one machine: an AMD BC-250 running CachyOS, the `kytyps5-native-git`
 package (r5075) with its `kytyps5-run` runner, Steam Gaming Mode (gamescope 3.17), a 2560x1440 SDR screen.
-Not tested in HDR, at 4K, or with any other launcher or compositor. See [what works](#what-works-and-what-does-not).
+Not tested with any other launcher or compositor. See [what works](#what-works-and-what-does-not).
 
 ## What you need
 
@@ -118,7 +118,7 @@ Known problems:
 
 Not tested: god mode against gunfire and explosions, everything that needs a vehicle (repair, vehicle god mode,
 trackers, horn boost, speedometer), most of the Chaos tab, seasons and weather, the visual clean-up patches, the
-menu's sounds, HDR, 4K, and what the menu costs in frame time.
+menu's sounds.
 
 ## How it works
 
