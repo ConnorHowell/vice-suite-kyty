@@ -137,6 +137,9 @@ void ApplyAllMoneyAction(uint8_t* ped, bool resetZero);
 void ApplyMaxStats();
 void SpawnPlayerClone(uint8_t* ped);
 void TickGodMode(uint8_t* ped, uint64_t now);
+#ifdef VS_KYTY
+void TickDamageShield(uint8_t* ped, uint64_t now);
+#endif
 void TickNoClip(uint8_t* ped, uint8_t* veh, uint64_t now);
 void TickMovementAndFall(uint8_t* ped, uint8_t* veh, uint64_t now);
 void TickChaos(uint8_t* ped, uint8_t* veh, uint64_t now);

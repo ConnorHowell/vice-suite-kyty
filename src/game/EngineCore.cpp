@@ -551,6 +551,9 @@ void GameTick()
 	TickVehicleCheats(ped, veh, now);
 	TickNoClip(ped, veh, now);
 	TickMovementAndFall(ped, veh, now);
+#ifdef VS_KYTY
+	TickDamageShield(ped, now);
+#endif
 	TickChaos(ped, veh, now);
 	TickWeather(now);
 	TickNav(ped, veh, now);

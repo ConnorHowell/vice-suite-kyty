@@ -66,6 +66,9 @@ const uint64_t RemoveVehCustomItem  = 0x2D44E80;  // (void* customItemComp, u32 
 const uint64_t SyncEntApply         = 0x3761070;  // (void* syncObj)
 const uint64_t GetCrimMaxFloat      = 0x3A66910;  // (u32 arg, float baseF) -> float
 const uint64_t HealthRestore        = 0x4F0C3B0;  // (u32 handle)
+#ifdef VS_KYTY
+const uint64_t ApplyPedDamage       = 0x3CB58A0;  // (event*, victim ent*, inflictor ent*, flags*, ...; xmm0 amount), this port's name for it
+#endif
 const uint64_t SpawnVehicle         = 0x5378380;  // (u64 modelHash)
 const uint64_t ClockSetTime         = 0x537AFD0;  // (h, m, s)
 const uint64_t SpawnPedClone        = 0x53A8D20;  // (ped*, 1, 0, 0, 0, 0x21, descA, descB) -> handle

@@ -36,6 +36,13 @@ namespace {
 
 	uint8_t s_cloneBuf[64] = {};
 
+#ifdef VS_KYTY
+	// The damage shield (see DamageShieldStub below).
+	uint64_t s_shieldFallUntilMs = 0, s_shieldLogMs = 0;
+	uint32_t s_shieldLogged = 0;
+	bool s_shieldTried = false, s_shieldIn = false;
+#endif
+
 	void FormatCash(int64_t val, char* out, size_t cap)
 	{
 		bool neg = val < 0;
@@ -820,6 +827,100 @@ void SpawnPlayerClone(uint8_t* ped)
 	Log("clone: handle %08x", h);
 }
 
+#ifdef VS_KYTY
+// The damage shield.
+//
+// Under KytyPS5-Native upstream's god mode did not hold, and neither did its fall protection: a long drop killed
+// the player whatever was switched on. Measured on a 50 m drop with god mode on: the game's damage routine
+// (ApplyPedDamage) is called once for the landing, with 6000 points. The health pool is emptied, the life update
+// marks the player dying 15 ms later (state 5) and dead a frame after that (state 6), and nothing takes that back.
+// The flags the menu sets (0x21C, 0x419) did not stop it, and the refill in the menu's tick comes a frame late.
+// Refilling inside the game's own health-changed callback, so that the pool is never seen empty, did not help
+// either: the player was marked dying all the same, with full health.
+//
+// So the routine is not allowed to run at all for the player while protection is wanted: its entry is pointed at
+// the stub below, which returns at once for the player and goes on into the routine for everyone else. With that
+// the same drop ends with the player on their feet, and so does an explosion at their feet. Armed by
+// TickDamageShield: always with god mode, and with the fall cheats (no fall damage, moon gravity, super jump,
+// no-clip, a teleport's grace period) only around a fall. With nothing switched on the stub passes everything
+// through and the game kills and respawns the player as usual.
+extern "C" {
+	__attribute__((visibility("hidden"))) uint8_t* vs_shield_ped = nullptr;   // the player, while the shield is up
+	__attribute__((visibility("hidden"))) uint32_t vs_shield_armed = 0;
+	__attribute__((visibility("hidden"))) uint32_t vs_shield_blocked = 0;     // damage events swallowed so far
+	// the routine's first 12 bytes, then a jump to what follows them (the menu's image is executable under Kyty)
+	__attribute__((visibility("hidden"))) uint8_t vs_shield_resume[32] = {};
+}
+
+// Entered in place of ApplyPedDamage(info, victim, inflictor, flags, desc, ...; xmm0 = amount), on the game's job
+// threads, with the routine's arguments untouched. The caller does not use a return value.
+__attribute__((naked)) void DamageShieldStub()
+{
+	__asm__(
+		"cmpl $0, vs_shield_armed(%rip)\n"
+		"je 1f\n"
+		"cmpq vs_shield_ped(%rip), %rsi\n"
+		"jne 1f\n"
+		"lock incl vs_shield_blocked(%rip)\n"
+		"ret\n"
+		"1: jmp vs_shield_resume\n");
+}
+
+namespace {
+	bool DamageShieldInstall()
+	{
+		if (s_shieldIn) return true;
+		if (s_shieldTried) return false;
+		s_shieldTried = true;
+		// push rbp; mov rbp,rsp; push r15; push r14; push r13; push r12: twelve bytes that run as well anywhere else
+		static const uint8_t kEntry[12] = { 0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54 };
+		uint8_t* fn = (uint8_t*)(g_base + ApplyPedDamage);
+		if (!g_versionOk || !WritablePtr((uint64_t)fn, 12) || memcmp(fn, kEntry, 12) != 0) {
+			Log("damage shield: the damage routine is not what this build expects, left alone");
+			return false;
+		}
+		// the way back: those twelve bytes, then jmp *0(%rip) with the address behind it
+		uint64_t back = (uint64_t)(fn + 12);
+		memcpy(vs_shield_resume, fn, 12);
+		vs_shield_resume[12] = 0xFF; vs_shield_resume[13] = 0x25;
+		memset(vs_shield_resume + 14, 0, 4);
+		memcpy(vs_shield_resume + 18, &back, 8);
+		// the way in: mov $stub,%rax; jmp *%rax (rax carries nothing into this routine). Other threads can enter
+		// the routine while this is written: they are held on a two-byte loop at its first instruction until the
+		// rest is in place. Both two-byte stores are atomic. Not covered: a thread that is inside those twelve
+		// bytes at this very instant. The routine runs once per hit and this is written once per session.
+		uint64_t stub = (uint64_t)&DamageShieldStub;
+		__atomic_store_n((uint16_t*)fn, (uint16_t)0xFEEB, __ATOMIC_SEQ_CST);   // EB FE: jmp self
+		memcpy(fn + 2, &stub, 8);
+		fn[10] = 0xFF; fn[11] = 0xE0;
+		__atomic_store_n((uint16_t*)fn, (uint16_t)0xB848, __ATOMIC_SEQ_CST);   // 48 B8: mov $imm64,%rax
+		s_shieldIn = true;
+		Log("damage shield: in place");
+		return true;
+	}
+}
+
+void TickDamageShield(uint8_t* ped, uint64_t now)
+{
+	bool noclip = g_noClip.load();
+	bool fallCheat = g_noFall.load() || g_moonGravity.load() || g_superJump.load() || noclip || now < s_jumpFallProtectUntilMs;
+	// without god mode the shield is up only around a fall: while the player drops, and a moment after
+	if (fallCheat && (noclip || g_pedVel.vz < -4.0f)) s_shieldFallUntilMs = now + 1500;
+	bool want = g_godMode.load() || now < s_shieldFallUntilMs;
+	// the game's code is touched the first time protection is wanted, and stays as it is from then on
+	if (want && !DamageShieldInstall()) want = false;
+	__atomic_store_n(&vs_shield_ped, want ? ped : (uint8_t*)nullptr, __ATOMIC_SEQ_CST);
+	__atomic_store_n(&vs_shield_armed, want ? 1u : 0u, __ATOMIC_SEQ_CST);
+
+	uint32_t n = __atomic_load_n(&vs_shield_blocked, __ATOMIC_SEQ_CST);
+	if (n != s_shieldLogged && now - s_shieldLogMs >= 1000) {
+		Log("damage shield: %u hits swallowed", n);
+		s_shieldLogged = n;
+		s_shieldLogMs = now;
+	}
+}
+#endif
+
 void TickGodMode(uint8_t* ped, uint64_t now)
 {
 	(void)now;
@@ -868,9 +969,9 @@ void TickGodMode(uint8_t* ped, uint64_t now)
 					Fn<Handle_t>(HealthRestore)(ph);
 				}
 #endif
-				// VS_KYTY: under the emulator a fall still killed the player with god mode on, and pulling the
-				// state back to "alive" after the game had begun its death sequence left it looping on the
-				// "wasted" screen. A death that got through is left to finish; see KYTY-PORT.md.
+				// VS_KYTY: pulling the state back to "alive" after the game had begun its death sequence left it
+				// looping on the "wasted" screen. The damage shield above keeps the player from getting here; a
+				// death that got through all the same is left to finish.
 			} else {
 				s_lastAliveState = *st;
 				s_hasAliveState = true;

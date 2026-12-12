@@ -103,22 +103,28 @@ Works:
 - A clean clone and `kyty/install.sh`, then all three ways in: `start` (sandbox), `enable` (through the runner's
   per-game file) and `start --real-save`. The last two were run against a copy of a save, not a real one.
 - The save-folder guard: the loader tells the normal save folder (also through a link) from a sandbox.
+- God mode: two 50 m drops and an explosion at the character's feet, on their feet afterwards with full health.
+- Fall protection without god mode: a 40 m fall with only "No fall damage" on, "Teleport up 50 m" with nothing on,
+  and no-clip switched off 45 m up after ten seconds aloft.
+- With everything off the same explosion and a 40 m fall still kill, and the game respawns the character as usual.
 
 Known problems:
 
-- **Long drops kill the character whatever is switched on.** "Teleport up 50 m" is fatal, with god mode, with
-  "No fall damage" and with moon gravity alike; so is switching no-clip off in the air, even 5 m up after a while
-  aloft. The protection flags are set in the game's memory, they just do not stop this under the emulator. Fly all
-  the way down before switching no-clip off.
 - **After loading, teleports do nothing until the character has taken a step.** Push the stick once first.
+- God mode and the fall protection work differently here than upstream (see "The damage shield" below). While the
+  shield is up nothing that goes through the game's damage routine reaches the character. With only a fall cheat on
+  ("No fall damage", moon gravity, super jump, the few seconds after a teleport) it is up while the character falls
+  and for 1.5 s after; with no-clip, all the time no-clip is on. In those windows it stops every kind of hit, not
+  just the landing.
 - God mode: upstream pulls the player back to "alive" when a death gets through. Under the emulator that left the
-  game looping on the "wasted" screen, so this build lets such a death finish (`TickGodMode`). Not re-tested.
+  game looping on the "wasted" screen, so this build lets such a death finish (`TickGodMode`). With the shield no
+  death got through in the tests.
 - No fade in or out and no blur behind the panel; the opacity setting does nothing (the panel is solid).
 - A Steam screenshot shows the game without the menu.
 
-Not tested: god mode against gunfire and explosions, everything that needs a vehicle (repair, vehicle god mode,
-trackers, horn boost, speedometer), most of the Chaos tab, seasons and weather, the visual clean-up patches, the
-menu's sounds.
+Not tested: god mode against gunfire, melee, fire and drowning, everything that needs a vehicle (repair, vehicle
+god mode, trackers, horn boost, speedometer), most of the Chaos tab, seasons and weather, the visual clean-up
+patches, the menu's sounds.
 
 ## How it works
 
@@ -133,8 +139,17 @@ menu's sounds.
    a window that gamescope composites over the game, scaled to the screen. The window exists only while something
    of the menu is showing.
 
+4. **The damage shield.** Upstream's god mode and fall protection set flags on the character and refill health
+   every frame. Under the emulator that did not stop a long drop: the landing came through the game's damage
+   routine as one 6000-point hit and the character was dead two frames later, flags or not. Here the entry of that
+   routine is pointed at a few instructions in the menu (`DamageShieldStub` in `src/game/EnginePlayer.cpp`) that
+   return at once when the victim is the player and protection is wanted, and carry on into the routine for
+   everyone else. The game's code is changed in memory the first time protection is wanted, only if the routine's
+   first bytes are the expected ones; nothing on disk is touched.
+
 The addresses the loader needs are the ones upstream's `src/game/Offsets.h` documents for 01.002.001. A new game
-version needs upstream's new offsets and the handful repeated at the top of `kyty/vs-preload.c`.
+version needs upstream's new offsets, the handful repeated at the top of `kyty/vs-preload.c`, and the damage
+routine's address (`ApplyPedDamage`, the one offset in that file that is not upstream's).
 
 `kyty/tools/` holds two helpers for testing, a position reader and a teleport (`vice-suite-kyty where`, `warp X Y Z`).
 Unlike everything else they attach to the emulator from outside and need root and gdb.
@@ -169,5 +184,6 @@ version in `src/game/Offsets.h` moved.
 | `src/main.cpp` | game image range taken from the loader; main loop sleeps 2 ms |
 | `src/overlay/Overlay.cpp`, `OverlayInternal.h` | the shared overlay buffer, live-element bookkeeping, premultiplied alpha, no HDR probe |
 | `src/overlay/PanelRenderer.cpp`, `QuickGpsRenderer.cpp`, `HudRenderer.cpp` | clear before each draw, no fades, no blur |
-| `src/game/EnginePlayer.cpp` | god mode leaves a death that has begun alone |
+| `src/game/EnginePlayer.cpp` | the damage shield for god mode and the fall cheats; god mode leaves a death that has begun alone |
+| `src/game/EngineCore.cpp`, `EngineInternal.h`, `Offsets.h` | the shield's tick and the address of the game's damage routine |
 | `kyty/` | new: loader library, overlay window, launcher, installer, test tools |
