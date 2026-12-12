@@ -320,6 +320,11 @@ int main(int argc, char **argv)
 	if (mapped) XUnmapWindow(d, win);
 	XFlush(d);
 	XCloseDisplay(d);
+	/* Told to stop together with the game (a unit being stopped): see the emulator out, so the buffer can go. */
+	for (int i = 0; follow_pid > 0 && !emulator_gone && i < 100; i++) {
+		if (kill((pid_t)follow_pid, 0) != 0 && errno == ESRCH) emulator_gone = 1;
+		else usleep(100000);
+	}
 	if (emulator_gone) unlink(argv[1]); /* 32 MB of RAM nobody draws into any more */
 	return 0;
 }

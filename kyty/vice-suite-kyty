@@ -183,6 +183,7 @@ _run)
 	runner=$!
 	trap 'kill -TERM $runner 2>/dev/null; wait $runner' TERM INT HUP
 	wait $runner
+	rm -f -- "/dev/shm/vice-suite-overlay-$(id -u)"   # the menu's drawing buffer, if the overlay did not see the end
 	;;
 stop)
 	unit_active "$UNIT" || die "not running"
