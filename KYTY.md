@@ -29,7 +29,7 @@ Not tested in HDR, at 4K, or with any other launcher or compositor. See [what wo
 ## Install
 
 ```bash
-git clone -b kyty https://github.com/ConnorHowell/vice-suite-kyty.git
+git clone https://github.com/ConnorHowell/vice-suite-kyty.git
 ```
 
 ```bash
@@ -141,15 +141,15 @@ Unlike everything else they attach to the emulator from outside and need root an
 
 ## Keeping up with upstream
 
-`main` is upstream's `main`, untouched. The port lives on `kyty`, as a few commits on top. Every change to upstream's
-files is inside `#ifdef VS_KYTY`, so merges are small:
+`main` here is upstream's `main` with the port as a few commits on top. Every change to upstream's files is inside
+`#ifdef VS_KYTY`, and everything else is in `kyty/` and this file, so merges are small:
 
 ```bash
 git remote add upstream https://github.com/voidgrain/vice-suite.git
 ```
 
 ```bash
-git fetch upstream && git checkout kyty && git merge upstream/main
+git fetch upstream && git merge upstream/main
 ```
 
 ```bash
