@@ -84,7 +84,11 @@ The game autosaves, so what you do with the menu stays in that save. `vice-suite
 `vice-suite-kyty env` prints the four environment variables that make the emulator load the menu
 (`LD_PRELOAD` and three paths). Give them to `kyty_emulator` however your launcher sets variables. The loader does
 nothing in any other program, and stays out of any other game or game version. It refuses a game that runs on
-`~/.local/share/KytyPS5-Native/data` unless `VICE_SUITE_ALLOW_MAIN_SAVE=1` is set too. This route is untested.
+`~/.local/share/KytyPS5-Native/data` unless `VICE_SUITE_ALLOW_MAIN_SAVE=1` is set too. Only the package's runner
+has been tried.
+
+If the menu does not turn up, `vice-suite-kyty status` shows the end of the loader's log (`loader.log`, beside the
+menu's own `vice_suite.log`), which says how far it got and why it stopped.
 
 ## What works and what does not
 
@@ -96,6 +100,9 @@ Works:
 - Wanted level (set to three stars, cleared), time of day, vehicle spawner, Quick GPS (76 destinations from the
   game's own map; warp across 4 km), teleport, saved locations (save and warp), no-clip.
 - The code patches (infinite ammo, no money decrease) are written into the game and logged as applied.
+- A clean clone and `kyty/install.sh`, then all three ways in: `start` (sandbox), `enable` (through the runner's
+  per-game file) and `start --real-save`. The last two were run against a copy of a save, not a real one.
+- The save-folder guard: the loader tells the normal save folder (also through a link) from a sandbox.
 
 Known problems:
 
