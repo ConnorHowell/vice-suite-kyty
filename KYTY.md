@@ -98,6 +98,10 @@ from reading the game's memory while a virtual controller pressed the buttons.
 Works:
 
 - The menu, all six tabs, sub-menus, button prompts, toasts; settings and bookmarks survive a restart.
+- The menu's movement: in a recording of what the overlay window put on screen while scrolling and changing tabs,
+  all 352 pictures the menu drew arrived, each one whole. (Before the hand-over described under "Getting on
+  screen" went in, 177 of 251 were caught half-drawn and a third of the menu's pictures never arrived.) The same
+  check with toasts coming and going over the speedometer and the car moving: 550 pictures, none wrong.
 - A clean clone and `kyty/install.sh`, then all three ways in: `start` (sandbox), `enable` (through the runner's
   per-game file) and `start --real-save`. The last two were run against a copy of a save, not a real one.
 - The save-folder guard: the loader tells the normal save folder (also through a link) from a sandbox.
@@ -189,7 +193,10 @@ car that stood upright).
 3. **Getting on screen.** KytyPS5-Native's GPU path never shows what a program writes into the game's display
    buffers. The menu draws into a shared memory file of the same layout instead, and `kyty/vs-overlay.c` shows it in
    a window that gamescope composites over the game, scaled to the screen. The window exists only while something
-   of the menu is showing.
+   of the menu is showing. The menu redraws a card in place (clear, then draw), so it marks every redraw in the
+   file's header: a counter is odd from the first write to the last. `vs-overlay` copies the picture only while the
+   counter is even, throws the copy away if the counter moved meanwhile, and scales from its copy, and only the
+   parts that changed. A half-drawn menu never reaches the screen.
 
 4. **The damage shield.** Upstream's god mode and fall protection set flags on the character and refill health
    every frame. Under the emulator that did not stop a long drop: the landing came through the game's damage
@@ -223,9 +230,9 @@ git fetch upstream && git merge upstream/main
 kyty/install.sh
 ```
 
-After a merge, look at three things: new drawing code in `src/overlay/` (each element needs its clear-before-draw
-under `VS_KYTY`), new system calls in `src/core/Runtime.cpp` (each needs a host version), and whether the game
-version in `src/game/Offsets.h` moved.
+After a merge, look at three things: new drawing code in `src/overlay/` (under `VS_KYTY` each element's draw starts
+with `KytyClearCard()` and ends with `KytyDrawn()`, with no way out in between), new system calls in
+`src/core/Runtime.cpp` (each needs a host version), and whether the game version in `src/game/Offsets.h` moved.
 
 ## What changed against upstream
 

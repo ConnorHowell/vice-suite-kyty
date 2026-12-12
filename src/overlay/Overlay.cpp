@@ -80,7 +80,7 @@ namespace {
 	struct KytyOverlayShm {
 		uint64_t magic;              // "VSOVRLY1"
 		uint32_t version;
-		volatile uint32_t seq;       // goes up whenever pixels or state change
+		volatile uint32_t seq;       // odd while a draw is in progress; up by two for every finished change
 		volatile uint32_t live;      // bit i: element i (KytyElem) is on screen
 		uint32_t width, height, fbOffset;
 		struct { uint32_t x, y, w, h; } rect[4]; // where element i can draw, shadow included
@@ -90,14 +90,49 @@ namespace {
 	constexpr uint32_t kKytyHdrBytes = 0x4000u;
 	KytyOverlayShm* s_kytyShm = nullptr;
 
+	// vs-overlay copies the buffer from another process while the menu redraws cards in place (clear, then draw).
+	// So that it never shows a half-drawn card, every change is bracketed: the count is odd from the first write
+	// to the last, and vs-overlay only keeps a copy taken while it was even and unchanged. One thread draws.
+	void KytyBeginChange()
+	{
+		if (s_kytyShm && !(s_kytyShm->seq & 1u)) __atomic_add_fetch(&s_kytyShm->seq, 1u, __ATOMIC_SEQ_CST);
+	}
+
+	void KytyEndChange()
+	{
+		if (!s_kytyShm) return;
+		_mm_sfence(); // cards go in with streaming stores: out of the write buffers before the count says "done"
+		__atomic_add_fetch(&s_kytyShm->seq, (s_kytyShm->seq & 1u) ? 1u : 2u, __ATOMIC_SEQ_CST);
+	}
+
 	void KytyPublishLive(bool panel, bool qgps, bool toast, bool speedo, uint64_t nowMs)
 	{
 		if (!s_kytyShm) return;
 		uint32_t live = (panel ? 1u : 0u) | (qgps ? 2u : 0u) | (toast ? 4u : 0u) | (speedo ? 8u : 0u);
 		s_kytyShm->beatMs = nowMs;
-		if (live != s_kytyShm->live) {
+		uint32_t was = s_kytyShm->live;
+		if (live != was) {
+			KytyBeginChange();
+			// What leaves the screen leaves the buffer too. An element is announced before it is drawn, and
+			// vs-overlay must not find its picture from last time there in between. Rectangles overlap (a toast
+			// can sit where the speedometer goes): what belongs to an element that stays is left alone.
+			uint8_t* fb = (uint8_t*)s_kytyShm + kKytyHdrBytes;
+			for (uint32_t i = 0; i < 4u; i++) {
+				if (!((was & ~live) & (1u << i))) continue;
+				const auto& r = s_kytyShm->rect[i];
+				for (uint32_t by = r.y & ~7u; by < r.y + r.h && by < 2160u; by += 8u) {
+					for (uint32_t bx = r.x & ~3u; bx < r.x + r.w && bx < 3840u; bx += 4u) {
+						bool kept = false;
+						for (uint32_t j = 0; j < 4u && !kept; j++) {
+							const auto& o = s_kytyShm->rect[j];
+							kept = j != i && (live & (1u << j)) && bx + 4u > o.x && bx < o.x + o.w && by + 8u > o.y && by < o.y + o.h;
+						}
+						if (!kept) memset(fb + TiledOffset(bx, by), 0, 128u);
+					}
+				}
+			}
 			s_kytyShm->live = live;
-			__atomic_add_fetch(&s_kytyShm->seq, 1u, __ATOMIC_SEQ_CST);
+			KytyEndChange();
 		}
 	}
 }
@@ -105,6 +140,7 @@ namespace {
 namespace Detail {
 	void KytyClearCard(uint64_t buffer, uint32_t x, uint32_t y, uint32_t w, uint32_t h)
 	{
+		KytyBeginChange(); // every draw starts here and ends in KytyDrawn()
 		uint32_t x0 = (x >= kShadowR ? x - kShadowR : 0u) & ~3u, y0 = (y >= kShadowR ? y - kShadowR : 0u) & ~7u;
 		uint32_t x1 = (x + w + kShadowR + 3u) & ~3u, y1 = (y + h + kShadowR + 7u) & ~7u;
 		if (x1 > 3840u) x1 = 3840u;
@@ -118,7 +154,7 @@ namespace Detail {
 
 	void KytyDrawn()
 	{
-		if (s_kytyShm) __atomic_add_fetch(&s_kytyShm->seq, 1u, __ATOMIC_SEQ_CST);
+		KytyEndChange();
 	}
 }
 #endif
@@ -203,7 +239,7 @@ namespace {
 			if (!p) return false;
 			auto* h = (KytyOverlayShm*)p;
 			h->magic = 0;
-			h->version = 1;
+			h->version = 2; // 2: seq is odd while a draw is in progress
 			h->seq = 0;
 			h->live = 0;
 			h->width = 3840;

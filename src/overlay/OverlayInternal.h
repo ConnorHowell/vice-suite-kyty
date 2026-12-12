@@ -401,9 +401,9 @@ inline uint32_t BlendFbPx(uint32_t dstPx, uint32_t srcPx, uint8_t a)
 #ifdef VS_KYTY
 // KytyPS5-Native: the elements of the overlay, as kyty/vs-overlay knows them
 enum KytyElem { kKytyPanel = 0, kKytyQgps = 1, kKytyToast = 2, kKytySpeedo = 3 };
-// Clears a card's rectangle and its shadow margin to transparent before it is drawn again.
+// Starts a draw: tells vs-overlay to keep off, and clears the card's rectangle and its shadow margin to transparent.
 void KytyClearCard(uint64_t buffer, uint32_t x, uint32_t y, uint32_t w, uint32_t h);
-// Tells vs-overlay that pixels changed.
+// Ends a draw: tells vs-overlay that there is a finished picture to take. Every KytyClearCard() needs one.
 void KytyDrawn();
 #endif
 

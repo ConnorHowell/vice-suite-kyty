@@ -43,6 +43,10 @@
 #define FB_H 2160u
 #define FB_BYTES 0x1FE0000u
 #define HDR_BYTES 0x4000u
+#define TILE_BYTES 0x10000u /* one 128x128 tile is 64 KB in a row */
+#define TILES_X 30u
+#define N_TILES (FB_BYTES / TILE_BYTES)
+#define TILES_Y (N_TILES / TILES_X)
 #define SHM_MAGIC 0x31594C52564F5356ull /* "VSOVRLY1" */
 #define N_ELEM 4
 
@@ -50,7 +54,7 @@
 struct shm_header {
 	uint64_t magic;
 	uint32_t version;
-	volatile uint32_t seq;      /* goes up whenever pixels or state change */
+	volatile uint32_t seq;      /* goes up with every change; from version 2 on it is odd while the menu draws */
 	volatile uint32_t live;     /* bit i: element i is on screen */
 	uint32_t width, height, fb_offset;
 	struct { uint32_t x, y, w, h; } rect[N_ELEM]; /* where element i can draw, shadow included */
@@ -107,6 +111,30 @@ static void build_taps(struct taps *t, uint32_t out_n, uint32_t src_n)
 		if (n == 0) { t[o].src[0] = (uint16_t)(first < src_n ? first : src_n - 1); t[o].w[0] = 0; n = 1; }
 		t[o].w[0] = (uint16_t)(t[o].w[0] + 256u - sum); /* rounding goes to the first tap */
 		t[o].n = (uint16_t)n;
+	}
+}
+
+/* Scales the rectangle [x0, x1) x [y0, y1) of the screen from the tiled picture fb into argb (out_w pixels a row). */
+static void scale_rect(uint32_t *argb, uint32_t out_w, const uint8_t *fb, const struct taps *tx, const struct taps *ty,
+	uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1)
+{
+	for (uint32_t y = y0; y < y1; y++) {
+		const struct taps *vy = &ty[y];
+		for (uint32_t x = x0; x < x1; x++) {
+			const struct taps *vx = &tx[x];
+			uint32_t r = 0, g = 0, b = 0, a = 0;
+			for (uint32_t j = 0; j < vy->n; j++) {
+				for (uint32_t i = 0; i < vx->n; i++) {
+					uint32_t p = fb_px(fb, vx->src[i], vy->src[j]), w = (uint32_t)vx->w[i] * vy->w[j];
+					r += (p & 0xFF) * w;
+					g += ((p >> 8) & 0xFF) * w;
+					b += ((p >> 16) & 0xFF) * w;
+					a += (p >> 24) * w;
+				}
+			}
+			/* RGBA in the buffer, ARGB32 (premultiplied) for X */
+			argb[y * out_w + x] = ((a >> 16) << 24) | ((r >> 16) << 16) | ((g >> 16) << 8) | (b >> 16);
+		}
 	}
 }
 
@@ -230,6 +258,10 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	const uint8_t *fb = map + HDR_BYTES;
+	/* The menu redraws a card in place, so the picture is never scaled straight from its buffer: the tiles are
+	 * copied first, quickly and only while the menu is not drawing. Pages nothing is drawn on cost no memory. */
+	uint8_t *snap = mmap(NULL, FB_BYTES, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if (snap == MAP_FAILED) { perror("vs-overlay: mmap"); return 1; }
 
 	build_tile_tables();
 	struct taps *tx = calloc(out_w, sizeof(*tx)), *ty = calloc(out_h, sizeof(*ty));
@@ -249,10 +281,32 @@ int main(int argc, char **argv)
 		if (orect[e].x1 > out_w) orect[e].x1 = out_w;
 		if (orect[e].y1 > out_h) orect[e].y1 = out_h;
 	}
+	/* which elements take pixels from each tile: every source pixel the scaler reads for an element's rectangle */
+	static uint8_t tile_elems[N_TILES];
+	for (int e = 0; e < N_ELEM; e++) {
+		if (orect[e].x1 <= orect[e].x0 || orect[e].y1 <= orect[e].y0) continue;
+		const struct taps *lx = &tx[orect[e].x1 - 1], *ly = &ty[orect[e].y1 - 1];
+		uint32_t sx0 = tx[orect[e].x0].src[0], sx1 = lx->src[lx->n - 1];
+		uint32_t sy0 = ty[orect[e].y0].src[0], sy1 = ly->src[ly->n - 1];
+		for (uint32_t tyi = sy0 >> 7; tyi <= sy1 >> 7; tyi++)
+			for (uint32_t txi = sx0 >> 7; txi <= sx1 >> 7; txi++)
+				tile_elems[tyi * TILES_X + txi] |= (uint8_t)(1u << e);
+	}
+	/* elements whose rectangles on the screen overlap (a toast can sit where the speedometer goes) */
+	uint32_t overlaps[N_ELEM] = {0};
+	for (int e = 0; e < N_ELEM; e++)
+		for (int o = 0; o < N_ELEM; o++)
+			if (o != e && orect[e].x0 < orect[o].x1 && orect[o].x0 < orect[e].x1 && orect[e].y0 < orect[o].y1 &&
+				orect[o].y0 < orect[e].y1)
+				overlaps[e] |= 1u << o;
 	printf("vs-overlay: %s on %ux%u, display %s\n", argv[1], out_w, out_h, DisplayString(d));
 	fflush(stdout);
 
+	const int bracketed = h->version >= 2; /* the menu marks its draws: seq is odd from the first write to the last */
+	static uint8_t tile_dirty[N_TILES]; /* copied since the screen was last brought up to date */
 	uint32_t seen_seq = ~h->seq, shown = 0;
+	uint64_t busy_since = 0;
+	int retries = 0;
 	int mapped = 0;
 	uint64_t last_beat = 0, last_beat_change = now_ms(), last_pid_check = 0;
 	int emulator_gone = 0;
@@ -267,36 +321,76 @@ int main(int argc, char **argv)
 		int menu_alive = t - last_beat_change < 3000u;
 		uint32_t seq = h->seq, live = menu_alive ? (h->live & ((1u << N_ELEM) - 1u)) : 0;
 		if (seq != seen_seq || live != shown) {
-			for (int e = 0; e < N_ELEM; e++) {
-				uint32_t bit = 1u << e;
-				if (!(live & bit) && !(shown & bit)) continue;
-				uint32_t x0 = orect[e].x0, y0 = orect[e].y0, x1 = orect[e].x1, y1 = orect[e].y1;
-				if (x1 <= x0 || y1 <= y0) continue;
-				if (!(live & bit)) {
-					for (uint32_t y = y0; y < y1; y++) memset(&argb[y * out_w + x0], 0, (size_t)(x1 - x0) * 4);
-				} else {
-					for (uint32_t y = y0; y < y1; y++) {
-						const struct taps *vy = &ty[y];
-						for (uint32_t x = x0; x < x1; x++) {
-							const struct taps *vx = &tx[x];
-							uint32_t r = 0, g = 0, b = 0, a = 0;
-							for (uint32_t j = 0; j < vy->n; j++) {
-								for (uint32_t i = 0; i < vx->n; i++) {
-									uint32_t p = fb_px(fb, vx->src[i], vy->src[j]), w = (uint32_t)vx->w[i] * vy->w[j];
-									r += (p & 0xFF) * w;
-									g += ((p >> 8) & 0xFF) * w;
-									b += ((p >> 16) & 0xFF) * w;
-									a += (p >> 24) * w;
-								}
-							}
-							/* RGBA in the buffer, ARGB32 (premultiplied) for X */
-							argb[y * out_w + x] = ((a >> 16) << 24) | ((r >> 16) << 16) | ((g >> 16) << 8) | (b >> 16);
-						}
+			if (live) {
+				/* Take the picture while the menu is not drawing. If a draw is under way, wait for its end; if one
+				 * started while the tiles were copied, take them again: a picture caught half-way would show a card
+				 * with rows missing or two states mixed. (A draw that never ends, a frozen game: show what is there.) */
+				if (bracketed && (seq & 1u)) {
+					if (!busy_since) busy_since = t;
+					if (t - busy_since < 250u) { usleep(300); continue; }
+				}
+				busy_since = 0;
+				for (uint32_t i = 0; i < N_TILES; i++) {
+					uint32_t m = tile_elems[i] & live;
+					if (!m) continue;
+					const uint8_t *src = fb + (size_t)i * TILE_BYTES;
+					uint8_t *dst = snap + (size_t)i * TILE_BYTES;
+					if (memcmp(dst, src, TILE_BYTES) != 0) {
+						memcpy(dst, src, TILE_BYTES);
+						tile_dirty[i] = 1;
 					}
 				}
-				if (mapped || live) XPutImage(d, win, gc, img, (int)x0, (int)y0, (int)x0, (int)y0, x1 - x0, y1 - y0);
+				if (bracketed && h->seq != seq && ++retries < 200) { usleep(300); continue; }
+				retries = 0;
 			}
-			/* the menu may have drawn while we read: if so the next round picks the rest up */
+			/* What left the screen goes first. Its rectangle may take a piece of one that stays with it: that one
+			 * is then drawn again in full. */
+			uint32_t redo = 0;
+			for (int e = 0; e < N_ELEM; e++) {
+				uint32_t bit = 1u << e;
+				if ((live & bit) || !(shown & bit)) continue;
+				uint32_t x0 = orect[e].x0, y0 = orect[e].y0, x1 = orect[e].x1, y1 = orect[e].y1;
+				if (x1 <= x0 || y1 <= y0) continue;
+				for (uint32_t y = y0; y < y1; y++) memset(&argb[y * out_w + x0], 0, (size_t)(x1 - x0) * 4);
+				if (mapped) XPutImage(d, win, gc, img, (int)x0, (int)y0, (int)x0, (int)y0, x1 - x0, y1 - y0);
+				redo |= overlaps[e] & live;
+			}
+			for (int e = 0; e < N_ELEM; e++) {
+				uint32_t bit = 1u << e;
+				if (!(live & bit)) continue;
+				uint32_t x0 = orect[e].x0, y0 = orect[e].y0, x1 = orect[e].x1, y1 = orect[e].y1;
+				if (x1 <= x0 || y1 <= y0) continue;
+				if (!(shown & bit) || (redo & bit)) { /* new on the screen, or a piece of it was just wiped: all of it */
+					scale_rect(argb, out_w, snap, tx, ty, x0, y0, x1, y1);
+					XPutImage(d, win, gc, img, (int)x0, (int)y0, (int)x0, (int)y0, x1 - x0, y1 - y0);
+					continue;
+				}
+				/* On the screen already: only what changed, one row of tiles at a time. A move of the selection
+				 * touches a few rows of a card; scaling all of it each time would miss frames of the animation. */
+				for (uint32_t tyi = 0; tyi < TILES_Y; tyi++) {
+					uint32_t t0 = TILES_X, t1 = 0;
+					for (uint32_t txi = 0; txi < TILES_X; txi++) {
+						uint32_t i = tyi * TILES_X + txi;
+						if (!(tile_elems[i] & bit) || !tile_dirty[i]) continue;
+						if (t0 == TILES_X) t0 = txi;
+						t1 = txi;
+					}
+					if (t0 == TILES_X) continue;
+					/* every screen pixel that takes anything from these tiles, and one more all round for rounding */
+					uint64_t bx0 = (uint64_t)t0 * 128u * out_w / FB_W, bx1 = ((uint64_t)(t1 + 1u) * 128u * out_w + FB_W - 1) / FB_W + 1u;
+					uint64_t by0 = (uint64_t)tyi * 128u * out_h / FB_H, by1 = ((uint64_t)(tyi + 1u) * 128u * out_h + FB_H - 1) / FB_H + 1u;
+					bx0 = bx0 > 0 ? bx0 - 1u : 0;
+					by0 = by0 > 0 ? by0 - 1u : 0;
+					if (bx0 < x0) bx0 = x0;
+					if (by0 < y0) by0 = y0;
+					if (bx1 > x1) bx1 = x1;
+					if (by1 > y1) by1 = y1;
+					if (bx1 <= bx0 || by1 <= by0) continue;
+					scale_rect(argb, out_w, snap, tx, ty, (uint32_t)bx0, (uint32_t)by0, (uint32_t)bx1, (uint32_t)by1);
+					XPutImage(d, win, gc, img, (int)bx0, (int)by0, (int)bx0, (int)by0, (uint32_t)(bx1 - bx0), (uint32_t)(by1 - by0));
+				}
+			}
+			memset(tile_dirty, 0, sizeof(tile_dirty));
 			seen_seq = seq;
 			shown = live;
 			if (live && !mapped) {
@@ -315,7 +409,7 @@ int main(int argc, char **argv)
 		}
 		while (XPending(d)) { XEvent ev; XNextEvent(d, &ev); }
 		if (!menu_alive && t - last_beat_change > 15000u && access(argv[1], F_OK) != 0) break;
-		usleep(mapped ? 8000 : 25000);
+		usleep(mapped ? 4000 : 25000); /* the menu draws about fifty times a second while something moves */
 	}
 	if (mapped) XUnmapWindow(d, win);
 	XFlush(d);
