@@ -1,0 +1,259 @@
+#!/bin/bash
+# vice-suite-kyty: Vice Suite for GTA VI (PPSA38500 01.002.001) on KytyPS5-Native.
+#
+#   vice-suite-kyty start [GAME] [--save keep|main|FOLDER] [--no-menu] [--real-save] [--keep-steam]
+#   vice-suite-kyty stop | status
+#   vice-suite-kyty save main|FOLDER     put a fresh copy of that save into the sandbox (game closed)
+#   vice-suite-kyty enable | disable     load the menu in the game's normal starts too (your real save!)
+#   vice-suite-kyty env                  print the variables that load the menu, for a launcher of your own
+#   vice-suite-kyty where                print the character's position            (needs sudo and gdb)
+#   vice-suite-kyty warp X Y Z           move the character there, on foot         (needs sudo and gdb)
+#
+# start plays the game in a sandbox: a save folder of its own, so that nothing you do with the menu reaches the
+# save you care about. GAME is the game's folder or .zar; it is remembered after the first time.
+#
+#   --save keep      (default) carry on with the sandbox's own save; the first run starts from "main"
+#   --save main      start from a copy of your real save as it is now (the real one is only read)
+#   --save FOLDER    start from a copy of the save set in FOLDER
+#   --no-menu        the sandbox without the menu
+#   --real-save      no sandbox: the menu on your real save. Autosaves will keep what you did.
+#
+# How the sandbox works: the normal game keeps its saves in ~/.local/share/KytyPS5-Native/data. A sandbox run
+# starts the emulator with XDG_DATA_HOME pointing at the sandbox, whose KytyPS5-Native/data is a folder of its own;
+# everything else there (the upscaler's files, Steam, Vulkan layers) is a link to the real thing, and the game
+# settings in ~/.config/KytyPS5-Native are the normal ones. The menu's loader refuses a game that runs on the real
+# save folder unless --real-save or enable asked for it.
+#
+# Vice Suite is by voidgrain (https://github.com/voidgrain/vice-suite) and builds on basic-menu-src by XeMo
+# (https://github.com/insertwhatever/basic-menu-src). This port is CC BY-NC-SA 4.0 like Vice Suite.
+set -u
+TITLE=PPSA38500
+VERSION=01.002.001
+HERE=$(dirname "$(readlink -f "$0")")
+REAL=${XDG_DATA_HOME:-$HOME/.local/share}
+CONFIG=${XDG_CONFIG_HOME:-$HOME/.config}
+STATE=${VICE_SUITE_HOME:-$REAL/vice-suite-kyty}
+SBX=${VICE_SUITE_SANDBOX:-$STATE/sandbox}
+SHARE=$SBX/share/KytyPS5-Native
+SAVES=$SHARE/data/_SaveData/$TITLE
+UNIT=vice-suite-kyty-$TITLE
+RUNNER=${VICE_SUITE_RUNNER:-$(command -v kytyps5-run 2>/dev/null)}
+ENVFILE=$CONFIG/KytyPS5-Native/env/$TITLE
+export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+
+# installed: everything beside this script. In the source tree: the menu is in ../build.
+LIB=$HERE/libvs-kyty.so
+OVERLAY=$HERE/vs-overlay
+ELF=$HERE/vice_suite.elf
+[ -f "$ELF" ] || ELF=$HERE/../build/vice_suite.elf
+
+say() { printf '%s\n' "$*"; }
+die() { say "vice-suite-kyty: $*" >&2; exit 1; }
+game_running() { pgrep -x kyty_emulator >/dev/null; }
+unit_active() { [ "$(systemctl --user is-active "$1" 2>/dev/null)" = active ]; }
+built() {
+	[ -f "$ELF" ] && [ -f "$LIB" ] && [ -x "$OVERLAY" ] ||
+		die "not built: run kyty/install.sh in the source tree (looked for $ELF, $LIB, $OVERLAY)"
+}
+
+# The variables that make the emulator load the menu. $1: the folder for the menu's settings and logs.
+menu_env() {
+	say "LD_PRELOAD=$LIB${LD_PRELOAD:+:$LD_PRELOAD}"
+	say "VICE_SUITE_ELF=$ELF"
+	say "VICE_SUITE_DATA=$1"
+	say "VICE_SUITE_OVERLAY=$OVERLAY"
+}
+
+# Where the game is: given now, given before, or in the usual place.
+find_game() {
+	local g=${1:-}
+	[ -n "$g" ] || { [ -f "$CONFIG/vice-suite-kyty/game" ] && g=$(head -n1 "$CONFIG/vice-suite-kyty/game"); }
+	[ -n "$g" ] || { [ -e "$HOME/Games/PS5/$TITLE" ] && g=$HOME/Games/PS5/$TITLE; }
+	[ -n "$g" ] || die "where is the game? vice-suite-kyty start /path/to/$TITLE   (its folder or .zar; remembered afterwards)"
+	[ -e "$g" ] || die "no game at $g"
+	g=$(readlink -f "$g")
+	if [ -f "$g/sce_sys/param.json" ]; then
+		grep -q "\"$TITLE\"" "$g/sce_sys/param.json" || die "$g is not $TITLE"
+		grep -q "\"$VERSION\"" "$g/sce_sys/param.json" ||
+			say "note: $g does not say version $VERSION; the menu only loads into that version"
+	fi
+	mkdir -p "$CONFIG/vice-suite-kyty" && printf '%s\n' "$g" > "$CONFIG/vice-suite-kyty/game"
+	GAME=$g
+}
+
+# The sandbox's data tree: own data and logs, links for the rest.
+tree() {
+	mkdir -p "$SHARE/data/_SaveData" "$SHARE/logs" "$SBX/old-saves" || die "cannot create $SBX"
+	local e n
+	# what a game start looks for under the data home besides Kyty's own folder
+	for n in HelixSR Steam vulkan fonts icons; do
+		e=$REAL/$n
+		[ -e "$e" ] || continue
+		[ -e "$SBX/share/$n" ] || [ -L "$SBX/share/$n" ] || ln -s "$e" "$SBX/share/$n"
+	done
+	for e in "$REAL/KytyPS5-Native"/*; do
+		[ -e "$e" ] || continue
+		n=${e##*/}
+		case $n in data | logs) continue ;; esac
+		[ -e "$SHARE/$n" ] || [ -L "$SHARE/$n" ] || ln -s "$e" "$SHARE/$n"
+	done
+	# trophies and download data start as copies, so the game does not begin from nothing
+	for n in _Trophies _DownloadData; do
+		[ -e "$SHARE/data/$n" ] || { [ -d "$REAL/KytyPS5-Native/data/$n" ] && cp -a "$REAL/KytyPS5-Native/data/$n" "$SHARE/data/$n"; }
+	done
+}
+
+# seed NAME: the sandbox's save becomes a copy of NAME; what was there is kept in old-saves (the newest 5).
+seed() {
+	local from
+	case ${1:-} in
+	main) from=$REAL/KytyPS5-Native/data/_SaveData/$TITLE ;;
+	'') die "which save? main, or a folder" ;;
+	*) from=$1 ;;
+	esac
+	[ -d "$from" ] || die "no save folder at $from"
+	game_running && die "close the game first"
+	tree
+	if [ -d "$SAVES" ]; then
+		mv "$SAVES" "$SBX/old-saves/$(date +%Y%m%d-%H%M%S)" || die "cannot set the old sandbox save aside"
+		ls -1d "$SBX"/old-saves/*/ 2>/dev/null | head -n -5 | while IFS= read -r old; do
+			case $old in "$SBX"/old-saves/2*) rm -rf -- "${old:?}" ;; esac
+		done
+	fi
+	cp -a "$from" "$SAVES" || die "copy failed"
+	say "sandbox save: a copy of $from ($(find "$SAVES" -type f | wc -l) files)"
+}
+
+# "X Y Z" of the player, or nothing while the game is still loading
+pos() {
+	sudo -n python3 -I "$HERE/tools/gpos.py" 2>/dev/null | sed -n 's/.* pos \([-0-9.]*\) \([-0-9.]*\) \([-0-9.]*\).*/\1 \2 \3/p' | head -n1
+}
+
+case ${1:-} in
+start)
+	shift
+	save=keep menu=1 real=0 keep_steam= game=
+	while [ $# -gt 0 ]; do
+		case $1 in
+		--save) save=${2:-}; shift ;;
+		--no-menu) menu=0 ;;
+		--real-save) real=1 ;;
+		--keep-steam) keep_steam=--keep-steam ;;
+		-*) die "unknown option $1" ;;
+		*) game=$1 ;;
+		esac
+		shift
+	done
+	[ -n "$RUNNER" ] || die "kytyps5-run not found (the KytyPS5-Native package's runner). With another launcher, use: vice-suite-kyty env"
+	[ "$menu" = 0 ] || built
+	find_game "$game"
+	game_running && die "a game is running already"
+	unit_active "$UNIT" && die "it is starting or running already"
+	if [ "$real" = 0 ]; then
+		tree
+		case $save in
+		keep) [ -d "$SAVES" ] || seed main ;;
+		*) seed "$save" ;;
+		esac
+	fi
+	systemctl --user reset-failed "$UNIT" 2>/dev/null
+	systemd-run --user --collect --quiet --unit="$UNIT" -p MemorySwapMax=0 \
+		-E DISPLAY="${DISPLAY:-:1}" -E KYTYPS5_ROOT_DISPLAY="${KYTYPS5_ROOT_DISPLAY:-:0}" -E HOME="$HOME" \
+		-E XDG_CONFIG_HOME="$CONFIG" -E XDG_DATA_HOME="$REAL" -E VICE_SUITE_HOME="$STATE" -E VICE_SUITE_SANDBOX="$SBX" \
+		-E VICE_SUITE_RUNNER="$RUNNER" ${VICE_SUITE_DELAY:+-E VICE_SUITE_DELAY="$VICE_SUITE_DELAY"} \
+		"$(readlink -f "$0")" _run "$menu" "$real" "$GAME" $keep_steam || die "could not start the unit"
+	if [ "$real" = 1 ]; then say "starting on your REAL save (unit $UNIT)"
+	else say "sandbox starting (unit $UNIT); the menu loads after about 20 s of play: R3 + D-Pad Right opens it"; fi
+	;;
+_run)
+	# inside the unit
+	menu=${2:-1}; real=${3:-0}; GAME=${4:?}; keep_steam=${5:-}
+	if [ "$real" = 1 ]; then
+		data=$STATE/menu-data
+		[ "$menu" = 1 ] && { mkdir -p "$data"; while IFS= read -r v; do export "$v"; done < <(menu_env "$data"); export VICE_SUITE_ALLOW_MAIN_SAVE=1; }
+		KYTYPS5_DETACHED=1 exec "$RUNNER" "$GAME" $keep_steam
+	fi
+	# hold the normal game's lock too, so that only one game runs at a time
+	mkdir -p "$REAL/KytyPS5-Native"
+	exec 8>"$REAL/KytyPS5-Native/.running"
+	flock -n 8 || { say "the normal game is running"; exit 1; }
+	data=$SHARE/ViceSuite
+	[ "$menu" = 1 ] && { mkdir -p "$data"; while IFS= read -r v; do export "$v"; done < <(menu_env "$data"); }
+	XDG_DATA_HOME=$SBX/share KYTYPS5_DETACHED=1 "$RUNNER" "$GAME" $keep_steam &
+	runner=$!
+	trap 'kill -TERM $runner 2>/dev/null; wait $runner' TERM INT HUP
+	wait $runner
+	;;
+stop)
+	unit_active "$UNIT" || die "not running"
+	systemctl --user stop "$UNIT"
+	say "stopped"
+	;;
+status)
+	if unit_active "$UNIT"; then say "running (unit $UNIT)"; else say "not running"; fi
+	if grep -qs '^# >>> vice-suite-kyty' "$ENVFILE"; then say "enabled for the game's normal starts (real save): $ENVFILE"
+	else say "not enabled for the game's normal starts"; fi
+	[ -d "$SAVES" ] && say "sandbox save: $SAVES"
+	for f in "$SHARE/ViceSuite/loader.log" "$STATE/menu-data/loader.log"; do
+		[ -f "$f" ] && say "loader log $f:" && tail -n 4 "$f" | sed 's/^/  /'
+	done
+	;;
+save)
+	seed "${2:-}"
+	;;
+enable)
+	built
+	[ -n "$RUNNER" ] || die "kytyps5-run not found: enable works through its per-game environment file. With another launcher, use: vice-suite-kyty env"
+	mkdir -p "$(dirname "$ENVFILE")" "$STATE/menu-data" || die "cannot create $(dirname "$ENVFILE")"
+	touch "$ENVFILE"
+	grep -q '^LD_PRELOAD=' "$ENVFILE" && ! grep -q '^# >>> vice-suite-kyty' "$ENVFILE" &&
+		die "$ENVFILE sets LD_PRELOAD already: add the lines of 'vice-suite-kyty env' to it by hand"
+	sed -i '/^# >>> vice-suite-kyty/,/^# <<< vice-suite-kyty/d' "$ENVFILE"
+	{
+		say "# >>> vice-suite-kyty (vice-suite-kyty disable removes this block)"
+		LD_PRELOAD='' menu_env "$STATE/menu-data"
+		say "VICE_SUITE_ALLOW_MAIN_SAVE=1"
+		say "# <<< vice-suite-kyty"
+	} >> "$ENVFILE"
+	say "enabled: the menu now loads whenever you start the game the normal way, on your REAL save."
+	say "The game autosaves, so what you do with the menu stays in that save. 'vice-suite-kyty disable' turns this off;"
+	say "'vice-suite-kyty start' plays in the sandbox instead."
+	;;
+disable)
+	[ -f "$ENVFILE" ] && sed -i '/^# >>> vice-suite-kyty/,/^# <<< vice-suite-kyty/d' "$ENVFILE"
+	say "disabled: normal starts of the game no longer load the menu"
+	;;
+env)
+	built
+	menu_env "${2:-$STATE/menu-data}"
+	say "# add VICE_SUITE_ALLOW_MAIN_SAVE=1 if the game runs on ~/.local/share/KytyPS5-Native/data (your real save)"
+	;;
+where)
+	game_running || die "the game is not running"
+	p=$(pos)
+	[ -n "$p" ] || die "no position (still loading, or no passwordless sudo: sudo python3 $HERE/tools/gpos.py)"
+	say "position: $p"
+	;;
+warp)
+	# A save does not bring the character back to where it was saved, and the game ignores a move until the
+	# character has taken a step after loading: push the stick once first.
+	unit_active "$UNIT" || die "the sandbox is not running"
+	[ $# -eq 4 ] || die "warp X Y Z   (world units are metres; the menu's Quick GPS and bookmarks do the same from the pad)"
+	p=
+	for try in 1 2 3; do
+		sudo -n bash "$HERE/tools/kwarp.sh" "$2" "$3" "$4" > /dev/null 2>&1
+		sleep 1
+		p=$(pos)
+		if [ -n "$p" ] && awk -v p="$p" -v x="$2" -v y="$3" 'BEGIN { split(p, a, " "); dx = a[1] - x; dy = a[2] - y; exit !(dx * dx + dy * dy < 100) }'; then
+			say "warped: now at $p"
+			exit 0
+		fi
+		sleep 3
+	done
+	die "the character did not move (now at ${p:-unknown}). Push the stick once so the character takes a step, then try again."
+	;;
+*)
+	sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
+	exit 2
+	;;
+esac
