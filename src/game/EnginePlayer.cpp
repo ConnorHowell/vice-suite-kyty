@@ -862,10 +862,15 @@ void TickGodMode(uint8_t* ped, uint64_t now)
 		if (s_godStPtr) {
 			uint32_t* st = (uint32_t*)(s_godStPtr + 0xA8);
 			if (*st == 5 || *st == 6) {
+#ifndef VS_KYTY
 				if (s_hasAliveState) {
 					*st = s_lastAliveState;
 					Fn<Handle_t>(HealthRestore)(ph);
 				}
+#endif
+				// VS_KYTY: under the emulator a fall still killed the player with god mode on, and pulling the
+				// state back to "alive" after the game had begun its death sequence left it looping on the
+				// "wasted" screen. A death that got through is left to finish; see KYTY-PORT.md.
 			} else {
 				s_lastAliveState = *st;
 				s_hasAliveState = true;
