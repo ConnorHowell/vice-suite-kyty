@@ -92,23 +92,69 @@ menu's own `vice_suite.log`), which says how far it got and why it stopped.
 
 ## What works and what does not
 
-Tested on 2026-12-12 on the machine above. "Works" means seen on screen or measured.
+Tested on 2026-12-12 on the machine above, in the sandbox. "Works" means seen on screen or measured; the numbers are
+from reading the game's memory while a virtual controller pressed the buttons.
 
 Works:
 
 - The menu, all six tabs, sub-menus, button prompts, toasts; settings and bookmarks survive a restart.
-- Wanted level (set to three stars, cleared), time of day, vehicle spawner, Quick GPS (76 destinations from the
-  game's own map; warp across 4 km), teleport, saved locations (save and warp), no-clip.
-- The code patches (infinite ammo, no money decrease) are written into the game and logged as applied.
 - A clean clone and `kyty/install.sh`, then all three ways in: `start` (sandbox), `enable` (through the runner's
   per-game file) and `start --real-save`. The last two were run against a copy of a save, not a real one.
 - The save-folder guard: the loader tells the normal save folder (also through a link) from a sandbox.
-- God mode: two 50 m drops and an explosion at the character's feet, on their feet afterwards with full health.
+- **God mode.** Health never moved through two 50 m drops, an explosion at the character's feet, two minutes at five
+  stars with officers firing from arm's length (290 hits stopped in 80 s), ten seconds on fire, 150 s under water
+  and a fist fight. With god mode off the same explosion, a 40 m fall and the same dive kill, and the game respawns
+  the character as usual. God mode does not stop an arrest.
 - Fall protection without god mode: a 40 m fall with only "No fall damage" on, "Teleport up 50 m" with nothing on,
   and no-clip switched off 45 m up after ten seconds aloft.
-- With everything off the same explosion and a 40 m fall still kill, and the game respawns the character as usual.
+- Player: infinite ammo (the counter stood still over 24 shots; without it it counts down), never wanted (took a
+  live five-star level to zero and kept it there with police on the scene), set and clear wanted level, full
+  restore, super jump (1.0 m without, about 4 m with), moon gravity (a 50 m fall takes 6.8 s instead of 2.9 s), max
+  all money and reset all money (three accounts to their caps and to $0), max character stats, no-clip.
+- Vehicles: the spawner, teleport to last spawned (puts you on the roof), speed boost (0 to about 160 km/h at
+  once), boost power (15 m/s gives about 65 km/h; the top setting was not measured cleanly), vehicle jump (about
+  10 m), instant stop (cut a jump short in mid-air), engine off and on, horn boost (L3: 0 to 133 km/h; nothing with
+  the switch off), speedometer HUD. Seen once each and not repeated: repair vehicle (a crumpled rear end straight
+  again, the game's "damaged" flag cleared) and auto repair car (bodywork intact after three boosts into obstacles).
+- World: the four time presets, set hour, freeze time, time-lapse skies (five game hours in ten seconds), season
+  (winter, spring, summer and autumn each changed the sky within twelve seconds), teleport forward 5 m, teleport up
+  50 m, saved locations (save, then warp back to the metre), Quick GPS (76 destinations from the game's own map;
+  warp across 4 km).
+- Chaos: explode 10 m ahead with all 21 explosion types, explode nearby vehicles, meteor shower, spawn player clone.
+- Settings: disable all active cheats (six on, then none), auto-restore active cheats (four cheats back on after a
+  restart, the damage shield in place from the first second), close menu on spawn, the close-game hang fix (the patch goes in
+  and the game starts and stops with it; stopping takes a quarter of a second here with or without it).
+- Sounds: recorded from the audio output over the game's silent pause screen. A chime follows every switch flip at
+  volume 100 %, half as loud at 50 %, none at 0 %.
+- The game's own Load Game with the menu running: the cheats stay on and the shield holds on the first drop after.
+- Frame rate at a quiet spot: 30.2 frames a second, every frame 33.4 ms apart, with no menu, with the menu loaded
+  and closed, and with the menu open. The game's share of GPU time (the kernel's per-program figures) was 71 to 72 %
+  with the menu and 77 to 80 % without.
+- A session of 1 h 49 min with the menu in constant use: no crash, the emulator's memory between 529 and 576 MB
+  from the first quarter of an hour on, the overlay window's at 25 MB, 91 threads throughout.
 
-Known problems:
+Does not work here, or could not be shown to:
+
+- **Super sprint** changes nothing: a sprint is 20 to 22 km/h with it and without it.
+- **Next weather** changes nothing: the game's weather state and the sky stayed the same over eight presses. The
+  season choice does change the weather.
+- **Vehicle god mode** does not hold against explosions: two at the car and the engine is destroyed and the car
+  burns, with it on as with it off. A boost at the top setting into a tree with it on wrecked the front and threw
+  the driver out.
+- **Vehicle shockwave** and **black hole vehicles** mostly miss. The shockwave reports 24 vehicles launched; three
+  flew, and a truck beside the character stayed put. The black hole gathered nothing in two tries. Both take the
+  first vehicles in the game's own list that are in range, not the nearest (upstream's code, unchanged), and most of
+  those did not react. "Explode nearby vehicles" picks the same way: blasts down the road, the truck alongside
+  untouched.
+- Teleport to nearest car: one try, and it put the character on a road with no car there.
+- Visual clean-up: all four switches write their patches, and none made a difference that could be measured. The
+  corners of the picture are as bright with "No vignette" on as off, and a fast camera pan is as sharp with "No
+  motion blur" off as on. Depth of field and lens flare were not judged.
+- Unlimited stamina and "Replace previous spawn": no difference between on and off in the tests (36 s of sprinting
+  at the same speed either way; one spawned car standing after nine spawns either way).
+- No money decrease: the patch goes in; nothing was bought or fined while it was on, so it is not verified.
+
+Known problems of the port:
 
 - **After loading, teleports do nothing until the character has taken a step.** Push the stick once first.
 - God mode and the fall protection work differently here than upstream (see "The damage shield" below). While the
@@ -121,10 +167,16 @@ Known problems:
   death got through in the tests.
 - No fade in or out and no blur behind the panel; the opacity setting does nothing (the panel is solid).
 - A Steam screenshot shows the game without the menu.
+- If the overlay window's process dies the menu goes on working unseen; it comes back with the next start.
+- The board's "GPU busy" sensor read 81 to 86 % with the menu loaded and 53 to 61 % without, at the same spot and
+  frame rate, in every reading (nine with, five without, over several starts), and the same after the overlay
+  window was closed. The kernel's per-program GPU time
+  does not show it (see above) and the cause is not known. Whether the menu costs frames where the GPU is the limit
+  has not been measured.
 
-Not tested: god mode against gunfire, melee, fire and drowning, everything that needs a vehicle (repair, vehicle
-god mode, trackers, horn boost, speedometer), most of the Chaos tab, seasons and weather, the visual clean-up
-patches, the menu's sounds.
+Not tested: character switch (the test save offers none), the vehicle tracker items (no car with a tracker came
+up), "Unlock stuck weather" and the stuck-weather fix (the weather was not stuck), flip upright (only pressed on a
+car that stood upright).
 
 ## How it works
 
