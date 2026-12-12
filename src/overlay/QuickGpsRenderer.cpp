@@ -590,6 +590,11 @@ bool DrawQuickGps(uint64_t buffer, int bufIdx, bool allowBlur, uint64_t nowMs, u
 			if (fade255 < 24u) fade255 = 24u;
 		}
 	}
+#ifdef VS_KYTY
+	if (g_qgpsClosing) return false;
+	fade255 = 255u;
+	allowBlur = false;
+#endif
 
 	bool canRead = (bufIdx >= 0 && bufIdx < kMaxDispBufs && g_readable[bufIdx]);
 	int matches = (canRead && g_qgpsSentPx[bufIdx] != 0u)
@@ -604,6 +609,11 @@ bool DrawQuickGps(uint64_t buffer, int bufIdx, bool allowBlur, uint64_t nowMs, u
 	} else if (s_cacheBuilt && s_cacheHdr == g_hdrMode && allIntact && g_qgpsSentPx[bufIdx] == s_cacheSentinel) {
 		return false;
 	}
+#ifdef VS_KYTY
+	matches = 0;
+	allIntact = false;
+	hasAny = false;
+#endif
 
 	bool capturedNow = false;
 	bool hadBlurBefore = g_panelBlur.captured;
@@ -636,6 +646,9 @@ bool DrawQuickGps(uint64_t buffer, int bufIdx, bool allowBlur, uint64_t nowMs, u
 	const uint32_t stampSent = (fade255 == 255u) ? s_cacheSentinel : s_fadeSentinel;
 
 	uint8_t* dst = (uint8_t*)buffer;
+#ifdef VS_KYTY
+	KytyClearCard(buffer, kQgpsX, kQgpsY, kQgpsW, kQgpsMaxTotalH);
+#endif
 
 	// 1. Card interior: pure sequential streaming stores from pre-packed g_fgCache
 	if (fade255 == 255u) {
@@ -731,6 +744,9 @@ bool DrawQuickGps(uint64_t buffer, int bufIdx, bool allowBlur, uint64_t nowMs, u
 		s_lastCardH[bufIdx] = cardH;
 		s_lastPromptKey[bufIdx] = promptKey;
 	}
+#ifdef VS_KYTY
+	KytyDrawn();
+#endif
 	return capturedNow;
 }
 

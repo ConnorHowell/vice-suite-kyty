@@ -404,6 +404,10 @@ namespace Detail {
 			if (outA < fade255) fade255 = outA;
 		}
 		if (fade255 == 0) return false;
+#ifdef VS_KYTY
+		fade255 = 255u;
+		allowBlur = false;
+#endif
 
 		bool canRead = (bufIdx >= 0 && bufIdx < kMaxDispBufs && g_readable[bufIdx]);
 		int matches = (canRead && g_toastSentPx[bufIdx] != 0 && g_toastSentY[bufIdx] == toastY)
@@ -415,6 +419,11 @@ namespace Detail {
 			(fade255 < 255u || g_toastSentPx[bufIdx] == s_toastSentinel)) {
 			return false;
 		}
+#ifdef VS_KYTY
+		matches = 0;
+		allIntact = false;
+		hasPrevToast = false;
+#endif
 
 		bool capturedNow = false;
 		bool hadBlurBefore = g_toastBlur.captured;
@@ -432,6 +441,12 @@ namespace Detail {
 			bufIdx >= 0 && bufIdx < kMaxDispBufs && g_toastSentPx[bufIdx] != s_toastFadeSentinel;
 
 		uint8_t* dst = (uint8_t*)buffer;
+#ifdef VS_KYTY
+		if (bufIdx >= 0 && bufIdx < kMaxDispBufs && g_toastSentY[bufIdx] != toastY) {
+			KytyClearCard(buffer, kToastX, g_toastSentY[bufIdx], kToastW, kToastH); // it moved: the old place too
+		}
+		KytyClearCard(buffer, kToastX, toastY, kToastW, kToastH);
+#endif
 		BlitHudInterior(dst, g_toastCache, tileOffs, kToastCols, kToastRows, kToastR, canRead, fade255);
 		if (!skipDirtyToastCorners) {
 			DrawBatchedCorners(buffer, g_toastCache, tileOffs, kToastCols, kToastRows,
@@ -450,6 +465,9 @@ namespace Detail {
 			g_toastSentPx[bufIdx] = stampSent;
 			g_toastSentY[bufIdx] = toastY;
 		}
+#ifdef VS_KYTY
+		KytyDrawn();
+#endif
 		return capturedNow;
 	}
 
@@ -457,6 +475,10 @@ namespace Detail {
 		int dispSpd, int rawKmh, int mode, bool allowBlur, bool isFrontBuf)
 	{
 		if (!g_speedoCache || fade255 == 0) return false;
+#ifdef VS_KYTY
+		fade255 = 255u;
+		allowBlur = false;
+#endif
 		int opacity = PinStore::GetOpacity();
 		int barPx = (rawKmh * 192) / 240;
 		if (barPx < 0) barPx = 0;
@@ -472,6 +494,11 @@ namespace Detail {
 			(fade255 < 255u || g_speedoSentPx[bufIdx] == s_speedoSentinel)) {
 			return false;
 		}
+#ifdef VS_KYTY
+		matches = 0;
+		allIntact = false;
+		hasPrev = false;
+#endif
 
 		bool capturedNow = false;
 		bool hadBlurBefore = g_speedoBlur.captured;
@@ -489,6 +516,9 @@ namespace Detail {
 			bufIdx >= 0 && bufIdx < kMaxDispBufs && g_speedoSentPx[bufIdx] != s_speedoFadeSentinel;
 
 		uint8_t* dst = (uint8_t*)buffer;
+#ifdef VS_KYTY
+		KytyClearCard(buffer, kSpeedoX, kSpeedoY, kSpeedoW, kSpeedoH);
+#endif
 		BlitHudInterior(dst, g_speedoCache, g_speedoTileOffs, kSpeedoCols, kSpeedoRows, kSpeedoR, canRead, fade255);
 		if (!skipDirtySpeedoCorners) {
 			DrawBatchedCorners(buffer, g_speedoCache, g_speedoTileOffs, kSpeedoCols, kSpeedoRows,
@@ -504,6 +534,9 @@ namespace Detail {
 		}
 
 		if (bufIdx >= 0 && bufIdx < kMaxDispBufs) g_speedoSentPx[bufIdx] = stampSent;
+#ifdef VS_KYTY
+		KytyDrawn();
+#endif
 		return capturedNow;
 	}
 }

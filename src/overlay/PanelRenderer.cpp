@@ -778,6 +778,12 @@ namespace Detail {
 				if (openFade255 < 24u) openFade255 = 24u;
 			}
 		}
+#ifdef VS_KYTY
+		// vs-overlay shows or hides whole elements: no cross-fade with the game's picture
+		if (g_closing) return false;
+		openFade255 = 255u;
+		allowBlur = false;
+#endif
 
 		bool canRead = (bufIdx >= 0 && bufIdx < kMaxDispBufs && g_readable[bufIdx]);
 		int matches = (canRead && g_sentinelPx[bufIdx] != 0)
@@ -792,6 +798,12 @@ namespace Detail {
 		} else if (s_cacheBuilt && s_cacheHdr == g_hdrMode && allIntact && g_sentinelPx[bufIdx] == s_cacheSentinel) {
 			return false;
 		}
+#ifdef VS_KYTY
+		// Nothing repaints our buffer between draws: every draw starts from a transparent rectangle (cleared below)
+		matches = 0;
+		allIntact = false;
+		hasAnyPanel = false;
+#endif
 
 		bool capturedNow = false;
 		bool hadBlurBefore = g_panelBlur.captured;
@@ -831,6 +843,9 @@ namespace Detail {
 		const uint32_t stampSent = (openFade255 == 255u) ? s_cacheSentinel : s_panelFadeSentinel;
 
 		uint8_t* dst = (uint8_t*)buffer;
+#ifdef VS_KYTY
+		KytyClearCard(buffer, kX, kY, kW, kMaxH);
+#endif
 
 		// 1. Card interior: pure sequential streaming stores from pre-packed g_fgCache (~0.4 ms!)
 		uint64_t t1 = stats ? sceKernelGetProcessTime() : 0u;
@@ -935,6 +950,9 @@ namespace Detail {
 			s_panelLastPromptKey[bufIdx] = promptKey;
 			s_panelLastHasDesc[bufIdx] = hasDesc;
 		}
+#ifdef VS_KYTY
+		KytyDrawn();
+#endif
 		return capturedNow;
 	}
 }

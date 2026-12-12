@@ -72,6 +72,57 @@ namespace Detail {
 
 using namespace Detail;
 
+#ifdef VS_KYTY
+// KytyPS5-Native never shows what the CPU writes into the game's display buffers (they live on the GPU). The menu
+// draws into a buffer of its own instead: a shared memory file laid out like one display buffer, behind this header.
+// kyty/vs-overlay maps the file and shows the live elements in a window that gamescope composites over the game.
+namespace {
+	struct KytyOverlayShm {
+		uint64_t magic;              // "VSOVRLY1"
+		uint32_t version;
+		volatile uint32_t seq;       // goes up whenever pixels or state change
+		volatile uint32_t live;      // bit i: element i (KytyElem) is on screen
+		uint32_t width, height, fbOffset;
+		struct { uint32_t x, y, w, h; } rect[4]; // where element i can draw, shadow included
+		volatile uint64_t beatMs;    // NowMs() at every poll: vs-overlay hides everything when it stops
+	};
+	constexpr uint64_t kKytyShmMagic = 0x31594C52564F5356ull;
+	constexpr uint32_t kKytyHdrBytes = 0x4000u;
+	KytyOverlayShm* s_kytyShm = nullptr;
+
+	void KytyPublishLive(bool panel, bool qgps, bool toast, bool speedo, uint64_t nowMs)
+	{
+		if (!s_kytyShm) return;
+		uint32_t live = (panel ? 1u : 0u) | (qgps ? 2u : 0u) | (toast ? 4u : 0u) | (speedo ? 8u : 0u);
+		s_kytyShm->beatMs = nowMs;
+		if (live != s_kytyShm->live) {
+			s_kytyShm->live = live;
+			__atomic_add_fetch(&s_kytyShm->seq, 1u, __ATOMIC_SEQ_CST);
+		}
+	}
+}
+
+namespace Detail {
+	void KytyClearCard(uint64_t buffer, uint32_t x, uint32_t y, uint32_t w, uint32_t h)
+	{
+		uint32_t x0 = (x >= kShadowR ? x - kShadowR : 0u) & ~3u, y0 = (y >= kShadowR ? y - kShadowR : 0u) & ~7u;
+		uint32_t x1 = (x + w + kShadowR + 3u) & ~3u, y1 = (y + h + kShadowR + 7u) & ~7u;
+		if (x1 > 3840u) x1 = 3840u;
+		if (y1 > 2160u) y1 = 2160u;
+		uint8_t* dst = (uint8_t*)buffer;
+		// a 4x8-pixel block is 128 bytes in a row in the tiled layout
+		for (uint32_t by = y0; by < y1; by += 8u)
+			for (uint32_t bx = x0; bx < x1; bx += 4u)
+				memset(dst + TiledOffset(bx, by), 0, 128u);
+	}
+
+	void KytyDrawn()
+	{
+		if (s_kytyShm) __atomic_add_fetch(&s_kytyShm->seq, 1u, __ATOMIC_SEQ_CST);
+	}
+}
+#endif
+
 namespace {
 	std::atomic<int32_t> s_handle{-1};
 	uint32_t s_handleProbedLog = 0;
@@ -146,6 +197,35 @@ namespace {
 	bool DiscoverBuffers(bool* outChanged, const char** outSource)
 	{
 		if (outChanged) *outChanged = false;
+#ifdef VS_KYTY
+		if (!s_kytyShm) {
+			void* p = Runtime::KytyMapShared(kKytyHdrBytes + kBufferBytes);
+			if (!p) return false;
+			auto* h = (KytyOverlayShm*)p;
+			h->magic = 0;
+			h->version = 1;
+			h->seq = 0;
+			h->live = 0;
+			h->width = 3840;
+			h->height = 2160;
+			h->fbOffset = kKytyHdrBytes;
+			const uint32_t m = kShadowR;
+			h->rect[kKytyPanel]  = { kX - m, kY - m, kW + 2u * m, kMaxH + 2u * m };
+			h->rect[kKytyQgps]   = { kQgpsX - m, kQgpsY - m, kQgpsW + 2u * m, kQgpsMaxTotalH + 2u * m };
+			h->rect[kKytyToast]  = { kToastX - m, kToastStackedY - m, kToastW + 2u * m, (kToastY + kToastH) - kToastStackedY + 2u * m };
+			h->rect[kKytySpeedo] = { kSpeedoX - m, kSpeedoY - m, kSpeedoW + 2u * m, kSpeedoH + 2u * m };
+			h->beatMs = NowMs();
+			h->magic = kKytyShmMagic;
+			s_kytyShm = h;
+			g_buffers[0] = (uint64_t)p + kKytyHdrBytes;
+			g_writable[0] = true;
+			g_readable[0] = true;
+			g_bufCount = 1;
+			if (outChanged) *outChanged = true;
+		}
+		if (outSource) *outSource = "kyty-overlay";
+		return true;
+#else
 		uint64_t cand[kMaxDispBufs] = {};
 		bool fromHook = false, fromEboot = false;
 
@@ -217,6 +297,7 @@ namespace {
 			else *outSource = "eboot";
 		}
 		return true;
+#endif
 	}
 
 	bool DiscoverHandle()
@@ -246,6 +327,10 @@ namespace {
 	// Auto-detects SDR (RGBA8) vs HDR (A2B10G10R10 BT.2020 PQ)
 	void ProbeHdrFormat(uint64_t nowMs)
 	{
+#ifdef VS_KYTY
+		(void)nowMs;
+		return; // our own buffer: always RGBA8
+#endif
 		uint64_t interval = s_hdrProbedOnce ? 2000u : 250u;
 		if (s_lastHdrProbeMs != 0 && nowMs - s_lastHdrProbeMs < interval) return;
 		s_lastHdrProbeMs = nowMs;
@@ -464,6 +549,9 @@ void Poll()
 	bool panelLive = g_snap.open || g_closing;
 	bool qgpsLive  = !panelLive && (g_qgps.open || g_qgpsClosing);
 	int wantOwner  = panelLive ? 1 : (qgpsLive ? 2 : 0);
+#ifdef VS_KYTY
+	KytyPublishLive(panelLive, qgpsLive, toastLive, speedoLive, now);
+#endif
 
 	if (wantOwner != s_fgOwner) {
 		if (wantOwner != 0) {
@@ -504,6 +592,9 @@ void Poll()
 	memset(&st, 0, sizeof(st));
 	if (s_activeHandle >= 0 && sceVideoOutGetFlipStatus(s_activeHandle, &st) == 0) {
 		int cur = st.currentBuffer;
+#ifdef VS_KYTY
+		cur = 0; // one buffer, ours; the game's flips only pace the drawing
+#endif
 		if (cur < 0 || cur >= g_bufCount || !g_buffers[cur]) return;
 		int back = (g_bufCount > 1) ? ((cur + 1) % g_bufCount) : cur;
 		if (g_bufCount > 2) {

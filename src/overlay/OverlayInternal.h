@@ -388,8 +388,24 @@ inline uint32_t BlendFbPx(uint32_t dstPx, uint32_t srcPx, uint8_t a)
 	uint8_t r = (uint8_t)Div255Round((dstPx & 0xFFu) * inv + (srcPx & 0xFFu) * a);
 	uint8_t g = (uint8_t)Div255Round(((dstPx >> 8) & 0xFFu) * inv + ((srcPx >> 8) & 0xFFu) * a);
 	uint8_t b = (uint8_t)Div255Round(((dstPx >> 16) & 0xFFu) * inv + ((srcPx >> 16) & 0xFFu) * a);
+#ifdef VS_KYTY
+	// The buffer is shown in a window over the game: it carries alpha (premultiplied, zero where nothing is drawn).
+	// Sources are opaque, so "src over dst" at coverage a keeps that right for corners, shadows and fades.
+	uint32_t al = Div255Round((dstPx >> 24) * inv + 255u * a);
+	return (uint32_t)r | ((uint32_t)g << 8) | ((uint32_t)b << 16) | (al << 24);
+#else
 	return PackRgb(r, g, b);
+#endif
 }
+
+#ifdef VS_KYTY
+// KytyPS5-Native: the elements of the overlay, as kyty/vs-overlay knows them
+enum KytyElem { kKytyPanel = 0, kKytyQgps = 1, kKytyToast = 2, kKytySpeedo = 3 };
+// Clears a card's rectangle and its shadow margin to transparent before it is drawn again.
+void KytyClearCard(uint64_t buffer, uint32_t x, uint32_t y, uint32_t w, uint32_t h);
+// Tells vs-overlay that pixels changed.
+void KytyDrawn();
+#endif
 
 inline uint32_t MakeSentinelFb(uint32_t tag6)
 {
